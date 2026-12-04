@@ -35,6 +35,16 @@ struct AddPtrOpConversion : public ConvertOpToLLVMPattern<AddPtrOp> {
     auto resultTy = op.getType();
     auto typeConverter = getTypeConverter();
     auto resultTensorTy = dyn_cast<RankedTensorType>(resultTy);
+
+    auto ensureI64 = [&](Value offset) -> Value {
+      if (auto intTy = dyn_cast<IntegerType>(offset.getType())) {
+        if (intTy.getWidth() < 64) {
+          return b.sext(b.i64_ty(), offset);
+        }
+      }
+      return offset;
+    };
+
     if (resultTensorTy) {
       unsigned elems = getUniqueElemsPerThread(resultTy);
       Type elemTy = typeConverter->convertType(
@@ -45,7 +55,8 @@ struct AddPtrOpConversion : public ConvertOpToLLVMPattern<AddPtrOp> {
           unpackUniqueTensorElements(loc, adaptor.getOffset(), rewriter);
       SmallVector<Value> resultVals(elems);
       for (unsigned i = 0; i < elems; ++i) {
-        resultVals[i] = b.gep(ptrTy, elemTy, ptrs[i], offsets[i]);
+        Value safeOffset = ensureI64(offsets[i]);
+        resultVals[i] = b.gep(ptrTy, elemTy, ptrs[i], safeOffset);
       }
       Value view = packUniqueTensorElements(loc, typeConverter, resultVals,
                                             rewriter, resultTy);
@@ -55,8 +66,8 @@ struct AddPtrOpConversion : public ConvertOpToLLVMPattern<AddPtrOp> {
       auto resultPtrTy = typeConverter->convertType(resultTy);
       auto resultElemTy = typeConverter->convertType(
           cast<PointerType>(resultTy).getPointeeType());
-      Value result = b.gep(resultPtrTy, resultElemTy, adaptor.getPtr(),
-                           adaptor.getOffset());
+      Value safeOffset = ensureI64(adaptor.getOffset());
+      Value result = b.gep(resultPtrTy, resultElemTy, adaptor.getPtr(), safeOffset);
       rewriter.replaceOp(op, result);
     }
     return success();
@@ -517,6 +528,7 @@ struct SelectOpConversion
                                    attrs.discardableAttrs)};
   }
 };
+
 template <typename OpTy>
 struct MinMaxFOpConversion
     : ElementwiseOpConversionBase<OpTy, MinMaxFOpConversion<OpTy>> {
